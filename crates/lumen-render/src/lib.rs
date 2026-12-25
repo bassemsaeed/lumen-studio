@@ -26,15 +26,34 @@ mod tests {
     fn text_vector_and_mask_rasterize_non_empty() {
         let te = TextEngine::new();
         let text = RichTextClip::preset_editorial_mask_reveal("Lumen Studio");
-        let rgba = te.render_text_clip(&text, TimeUs::from_millis(900), 640, 360);
-        let non_zero = rgba.chunks_exact(4).filter(|p| p[3] > 20).count();
-        assert!(non_zero > 50, "expected rendered text pixels, got {non_zero}");
+        let f0 = te.render_text_clip(&text, TimeUs::from_millis(0), 640, 360, 1920);
+        let f1 = te.render_text_clip(&text, TimeUs::from_millis(300), 640, 360, 1920);
+        let f2 = te.render_text_clip(&text, TimeUs::from_millis(1000), 640, 360, 1920);
+        let nz0 = f0.chunks_exact(4).filter(|p| p[3] > 20).count();
+        let nz1 = f1.chunks_exact(4).filter(|p| p[3] > 20).count();
+        let nz2 = f2.chunks_exact(4).filter(|p| p[3] > 20).count();
+        assert!(nz2 > 50, "expected settled text pixels, got {nz2}");
+        assert!(nz1 > nz0, "expected mid-animation ({nz1}) > t=0 ({nz0})");
+        assert!(f1 != f2, "expected mid-animation frame to differ from settled frame");
+
+        // Verify double-X kerning bug is fixed: centered text spans compactly inside middle half of frame.
+        let mut min_x = 640usize;
+        let mut max_x = 0usize;
+        for y in 0..360usize {
+            for x in 0..640usize {
+                if f2[(y * 640 + x) * 4 + 3] > 40 {
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                }
+            }
+        }
+        assert!(min_x > 80 && max_x < 560, "text should be centered without clipping: [{min_x}, {max_x}]");
 
         let mut shape = VectorShapeClip::default();
         shape.trim_end = lumen_model::AnimProp::constant(75.0);
-        let s_rgba = rasterize_vector_shape(&shape, TimeUs::ZERO, 400, 200);
+        let s_rgba = rasterize_vector_shape(&shape, TimeUs::ZERO, 400, 200, 1920);
         let s_nz = s_rgba.chunks_exact(4).filter(|p| p[3] > 20).count();
-        assert!(s_nz > 50, "expected vector arrow pixels, got {s_nz}");
+        assert!(s_nz > 20, "expected vector arrow pixels, got {s_nz}");
 
         let mut stack = lumen_model::MaskStack::default();
         stack.layers.push(MaskLayer::new("Ellipse", MaskShape::default_ellipse()));

@@ -84,6 +84,47 @@ pub enum ScopeMode {
     Vectorscope,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InspectorTab {
+    #[default]
+    Basic,
+    Content,
+    Mask,
+    Effects,
+}
+
+#[derive(Debug, Clone)]
+pub enum TimelineDrag {
+    MoveClip {
+        clip_id: Uuid,
+        orig_track_id: Uuid,
+        grab_offset_us: i64,
+        undo_pushed: bool,
+    },
+    TrimLeft {
+        clip_id: Uuid,
+        undo_pushed: bool,
+    },
+    TrimRight {
+        clip_id: Uuid,
+        undo_pushed: bool,
+    },
+    FadeIn {
+        clip_id: Uuid,
+    },
+    FadeOut {
+        clip_id: Uuid,
+    },
+    VScroll {
+        start_y: f32,
+        start_scroll_y: f32,
+    },
+    HScroll {
+        start_x: f32,
+        start_scroll_secs: f32,
+    },
+}
+
 #[derive(Debug, Clone)]
 pub struct ExportJobStatus {
     pub output_path: String,
@@ -109,6 +150,7 @@ pub struct AppState {
     // Navigation & Layout (tuned for 1280x1024)
     pub workspace: Workspace,
     pub left_tab: LeftTab,
+    pub inspector_tab: InspectorTab,
     pub show_left_drawer: bool,
     pub show_right_drawer: bool,
     pub fullscreen_preview: bool,
@@ -124,6 +166,9 @@ pub struct AppState {
     pub canvas_tool: CanvasTool,
     pub timeline_zoom_px_per_sec: f32,
     pub timeline_scroll_secs: f32,
+    pub timeline_scroll_y: f32,
+    pub timeline_drag: Option<TimelineDrag>,
+    pub snap_guide_time: Option<TimeUs>,
     pub snap_enabled: bool,
     pub loop_playback: bool,
 
@@ -151,6 +196,7 @@ pub struct AppState {
     pub bezier_dragging_handle: Option<usize>,
     pub viewport_zoom: f32,
     pub viewport_pan: egui::Vec2,
+    pub selected_add_fx_idx: usize,
 }
 
 impl AppState {
@@ -170,6 +216,7 @@ impl AppState {
             waveforms: HashMap::new(),
             workspace: Workspace::Edit,
             left_tab: LeftTab::Media,
+            inspector_tab: InspectorTab::Basic,
             show_left_drawer: true,
             show_right_drawer: true,
             fullscreen_preview: false,
@@ -183,6 +230,9 @@ impl AppState {
             canvas_tool: CanvasTool::Transform,
             timeline_zoom_px_per_sec: 110.0,
             timeline_scroll_secs: 0.0,
+            timeline_scroll_y: 0.0,
+            timeline_drag: None,
+            snap_guide_time: None,
             snap_enabled: true,
             loop_playback: false,
             overlays: PreviewOverlays::default(),
@@ -208,6 +258,7 @@ impl AppState {
             bezier_dragging_handle: None,
             viewport_zoom: 1.0,
             viewport_pan: egui::Vec2::ZERO,
+            selected_add_fx_idx: 0,
         }
     }
 
@@ -277,22 +328,16 @@ impl AppState {
             lumen_model::MediaKind::Audio => lumen_model::TrackKind::Audio,
             _ => lumen_model::TrackKind::Video,
         };
+        self.record_undo("Add clip");
+        let start = self.playhead;
         let track_id = self
             .project
-            .active_timeline()
-            .tracks
-            .iter()
-            .find(|t| t.kind == target_kind)
-            .map(|t| t.id)
-            .or_else(|| self.project.active_timeline().tracks.first().map(|t| t.id));
-        let Some(track_id) = track_id else {
-            return;
-        };
-        self.record_undo("Add clip");
+            .active_timeline_mut()
+            .find_free_track_or_create(target_kind, start, asset.duration);
         let clip = Clip::new(
             track_id,
             asset.name.clone(),
-            self.playhead,
+            start,
             asset.duration,
             ClipContent::Media {
                 asset_id: asset.id,
@@ -302,50 +347,62 @@ impl AppState {
         if let Some(cid) = self.project.active_timeline_mut().add_clip(track_id, clip) {
             self.selected_clips = vec![cid];
             self.audio_engine.sync_project(&self.project);
+            self.toast(format!("Added {}", asset.name));
         }
     }
 
     pub fn add_text_preset(&mut self, name: &str, text_clip: RichTextClip) {
+        self.record_undo(format!("Add {name}"));
+        let dur = TimeUs::from_secs_f64(4.0);
+        let start = self.playhead;
         let track_id = self
             .project
-            .active_timeline()
-            .tracks
-            .iter()
-            .find(|t| t.kind == lumen_model::TrackKind::Text)
-            .map(|t| t.id)
-            .unwrap_or_else(|| self.project.active_timeline_mut().add_track("T1 Titles", lumen_model::TrackKind::Text));
-        self.record_undo(format!("Add {name}"));
+            .active_timeline_mut()
+            .find_free_track_or_create(lumen_model::TrackKind::Text, start, dur);
         let clip = Clip::new(
             track_id,
             name.to_string(),
-            self.playhead,
-            TimeUs::from_secs_f64(4.0),
+            start,
+            dur,
             ClipContent::Text(text_clip),
         );
         if let Some(cid) = self.project.active_timeline_mut().add_clip(track_id, clip) {
             self.selected_clips = vec![cid];
+            self.inspector_tab = InspectorTab::Content;
+            self.toast(format!("Added {name}"));
         }
     }
 
     pub fn add_vector_shape(&mut self, name: &str, shape: VectorShapeClip) {
+        self.record_undo(format!("Add {name}"));
+        let dur = TimeUs::from_secs_f64(3.5);
+        let start = self.playhead;
         let track_id = self
             .project
-            .active_timeline()
-            .tracks
-            .iter()
-            .find(|t| t.kind == lumen_model::TrackKind::Text || t.kind == lumen_model::TrackKind::Shape)
-            .map(|t| t.id)
-            .unwrap_or_else(|| self.project.active_timeline_mut().add_track("Shapes", lumen_model::TrackKind::Shape));
-        self.record_undo(format!("Add {name}"));
+            .active_timeline_mut()
+            .find_free_track_or_create(lumen_model::TrackKind::Shape, start, dur);
         let clip = Clip::new(
             track_id,
             name.to_string(),
-            self.playhead,
-            TimeUs::from_secs_f64(3.5),
+            start,
+            dur,
             ClipContent::Shape(shape),
         );
         if let Some(cid) = self.project.active_timeline_mut().add_clip(track_id, clip) {
             self.selected_clips = vec![cid];
+            self.inspector_tab = InspectorTab::Content;
+            self.toast(format!("Added {name}"));
+        }
+    }
+
+    pub fn duplicate_selected(&mut self) {
+        if let Some(cid) = self.selected_clips.first().copied() {
+            self.record_undo("Duplicate clip");
+            if let Some(new_id) = self.project.active_timeline_mut().duplicate_clip(cid) {
+                self.selected_clips = vec![new_id];
+                self.audio_engine.sync_project(&self.project);
+                self.toast("Duplicated clip to stacked track");
+            }
         }
     }
 

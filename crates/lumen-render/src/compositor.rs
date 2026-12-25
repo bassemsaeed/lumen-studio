@@ -440,19 +440,19 @@ impl Compositor {
                 Some(tex)
             }
             ClipContent::Text(tc) => {
-                let rgba = self.text_engine.render_text_clip(tc, local_t, w, h);
+                let rgba = self.text_engine.render_text_clip(tc, local_t, w, h, _timeline.width);
                 let tex = self.ctx.create_rgba_texture("lumen-text", w, h, usage);
                 self.ctx.upload_rgba(&tex, w, h, &rgba);
                 Some(tex)
             }
             ClipContent::Shape(sc) => {
-                let rgba = rasterize_vector_shape(sc, local_t, w, h);
+                let rgba = rasterize_vector_shape(sc, local_t, w, h, _timeline.width);
                 let tex = self.ctx.create_rgba_texture("lumen-shape", w, h, usage);
                 self.ctx.upload_rgba(&tex, w, h, &rgba);
                 Some(tex)
             }
             ClipContent::Captions(cd) => {
-                let rgba = self.text_engine.render_captions(cd, time, w, h)?;
+                let rgba = self.text_engine.render_captions(cd, time, w, h, _timeline.width)?;
                 let tex = self.ctx.create_rgba_texture("lumen-caption", w, h, usage);
                 self.ctx.upload_rgba(&tex, w, h, &rgba);
                 Some(tex)
@@ -527,6 +527,10 @@ impl Compositor {
         let tilt_x = tf.tilt_x_deg.eval_with_context(local_t, eval_ctx).to_radians();
         let tilt_y = tf.tilt_y_deg.eval_with_context(local_t, eval_ctx).to_radians();
 
+        let ref_w = timeline.width.max(1) as f32;
+        let ref_h = timeline.height.max(1) as f32;
+        let res_scale = (w as f32 / ref_w).max(0.1);
+
         // Build forward transform matrix in normalized UV space.
         let to_origin = Mat3::from_cols(
             Vec3::new(1.0, 0.0, 0.0),
@@ -536,7 +540,7 @@ impl Compositor {
         let from_origin = Mat3::from_cols(
             Vec3::new(1.0, 0.0, 0.0),
             Vec3::new(0.0, 1.0, 0.0),
-            Vec3::new(ax + px / w as f32, ay + py / h as f32, 1.0),
+            Vec3::new(ax + px / ref_w, ay + py / ref_h, 1.0),
         );
         let scale_m = Mat3::from_cols(
             Vec3::new(sx, 0.0, 0.0),
@@ -555,7 +559,7 @@ impl Compositor {
             Vec3::new(0.0, 0.0, 1.0),
         );
         // Subtle 2.5D perspective row factor.
-        let persp_k = 1.0 / (tf.perspective / w.max(1) as f32).max(0.5);
+        let persp_k = 1.0 / (tf.perspective / ref_w).max(0.5);
         let tilt_m = Mat3::from_cols(
             Vec3::new(tilt_y.cos(), 0.0, tilt_y.sin() * persp_k),
             Vec3::new(0.0, tilt_x.cos(), -tilt_x.sin() * persp_k),
@@ -580,8 +584,8 @@ impl Compositor {
 
         let (vel_x, vel_y, samples) = if tf.motion_blur_enabled {
             let shutter = (tf.shutter_angle_deg / 360.0) / 30.0;
-            let vx = (tf.position_x.velocity(local_t, eval_ctx) * shutter) / w as f32;
-            let vy = (tf.position_y.velocity(local_t, eval_ctx) * shutter) / h as f32;
+            let vx = (tf.position_x.velocity(local_t, eval_ctx) * shutter) / ref_w;
+            let vy = (tf.position_y.velocity(local_t, eval_ctx) * shutter) / ref_h;
             (vx, vy, tf.motion_blur_samples.clamp(1, 16) as f32)
         } else {
             (0.0, 0.0, 1.0)
@@ -592,19 +596,19 @@ impl Compositor {
             inv_row1: [inv_t.y_axis.x, inv_t.y_axis.y, inv_t.y_axis.z, 0.0],
             inv_row2: [inv_t.z_axis.x, inv_t.z_axis.y, inv_t.z_axis.z, 0.0],
             crop,
-            corner_radii: if card.enabled { card.corner_radii } else { [0.0; 4] },
+            corner_radii: if card.enabled { card.corner_radii.map(|r| r * res_scale) } else { [0.0; 4] },
             card_params: [
-                if card.enabled { card.border_width } else { 0.0 },
-                if card.enabled { card.crop_feather } else { 1.0 },
+                if card.enabled { card.border_width * res_scale } else { 0.0 },
+                if card.enabled { (card.crop_feather * res_scale).max(1.0) } else { 1.0 },
                 w as f32,
                 h as f32,
             ],
             border_color: card.border_color.to_array(),
             shadow_color: card.shadow_color.to_array(),
             shadow_params: [
-                card.shadow_offset_x,
-                card.shadow_offset_y,
-                card.shadow_blur,
+                card.shadow_offset_x * res_scale,
+                card.shadow_offset_y * res_scale,
+                (card.shadow_blur * res_scale).max(1.0),
                 if card.enabled && card.shadow_enabled { 1.0 } else { 0.0 },
             ],
             motion: [vel_x, vel_y, samples, 1.0],

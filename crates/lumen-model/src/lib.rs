@@ -144,4 +144,40 @@ LUT_3D_SIZE 2\n\
         let early = tw.display_text(TimeUs::from_millis(200));
         assert!(early.len() <= "Lumen▌".len() + 4);
     }
+
+    #[test]
+    fn timeline_stacking_and_track_reorder() {
+        let mut tl = Timeline::default();
+        let v1 = tl.tracks[0].id;
+        let v2 = tl.tracks[1].id;
+        let clip_a = Clip::new(
+            v1,
+            "Clip A",
+            TimeUs::ZERO,
+            TimeUs::from_secs_f64(2.0),
+            ClipContent::SolidColor { color: ColorRgba::WHITE },
+        );
+        let a_id = tl.add_clip(v1, clip_a).unwrap();
+        assert!(!tl.is_range_free(v1, TimeUs::from_secs_f64(0.5), TimeUs::from_secs_f64(1.0), None));
+        assert!(tl.is_range_free(v1, TimeUs::from_secs_f64(2.0), TimeUs::from_secs_f64(1.0), None));
+
+        // Move Clip A from V1 onto V2 at 1.0s.
+        assert!(tl.move_clip_to_track(a_id, v2, TimeUs::from_secs_f64(1.0)));
+        assert_eq!(tl.find_track(v1).unwrap().clips.len(), 0);
+        assert_eq!(tl.find_track(v2).unwrap().clips.len(), 1);
+        assert_eq!(tl.find_clip(a_id).unwrap().start, TimeUs::from_secs_f64(1.0));
+
+        // Reorder V1 and V2.
+        assert!(tl.move_track(v1, 1));
+        assert_eq!(tl.tracks[1].id, v1);
+
+        // Auto-stacking finds a free track instead of overlapping.
+        let free1 = tl.find_free_track_or_create(TrackKind::Video, TimeUs::from_secs_f64(1.0), TimeUs::from_secs_f64(1.0));
+        assert_ne!(free1, v2);
+
+        // Duplicating Clip A creates a copy on a free stacked track.
+        let dup_id = tl.duplicate_clip(a_id).unwrap();
+        assert_ne!(dup_id, a_id);
+        assert_ne!(tl.find_clip(dup_id).unwrap().track_id, v2);
+    }
 }

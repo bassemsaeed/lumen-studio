@@ -1,6 +1,7 @@
 use crate::state::{AppState, CanvasTool, ScopeMode, TimelineTool, Workspace};
+use crate::widgets::{self, Icon};
 use crate::{command_palette, panels, theme, timeline, viewport};
-use egui::{Color32, CornerRadius, Key, Margin, Stroke};
+use egui::{Color32, CornerRadius, Key, Margin, Stroke, StrokeKind};
 use lumen_model::{EvalContext, PreviewScale, TimeUs, TimelineMarker};
 use lumen_render::{Compositor, RenderContext, VideoScopes};
 use std::path::PathBuf;
@@ -17,7 +18,6 @@ impl LumenApp {
         let caps = lumen_media::HardwareCaps::probe();
         let mut state = AppState::new(project, project_path, caps);
 
-        // Reuse eframe's wgpu device & queue so rendering runs on the exact same GPU context!
         if let Some(ref rs) = cc.wgpu_render_state {
             let ctx = RenderContext::from_shared(
                 Arc::new(rs.device.clone()),
@@ -30,19 +30,35 @@ impl LumenApp {
             state.compositor = Some(Compositor::new(ctx, None));
         }
 
-        // Seed a tasteful sample title if opening a brand-new empty project so the canvas immediately shines!
+        // Seed a crisp multi-line animated title at playhead=0.25s so pressing Space reveals smooth animation immediately!
         if state.project.active_timeline().tracks.iter().all(|t| t.clips.is_empty()) {
+            let v1_id = state.project.active_timeline().tracks[0].id;
+            let bg_clip = lumen_model::Clip::new(
+                v1_id,
+                "Backdrop",
+                TimeUs::ZERO,
+                TimeUs::from_secs_f64(5.0),
+                lumen_model::ClipContent::SolidColor {
+                    color: lumen_model::ColorRgba::from_u8(13, 17, 26, 255),
+                },
+            );
+            state.project.active_timeline_mut().add_clip(v1_id, bg_clip);
+
             let tid = state.project.active_timeline().tracks[2].id;
+            let mut title = lumen_model::RichTextClip::preset_editorial_mask_reveal("LUMEN STUDIO\nCREATE FASTER");
+            title.font_size = 92.0;
+            title.tracking = 2.0;
+            title.pill.enabled = false;
             let clip = lumen_model::Clip::new(
                 tid,
                 "Welcome Title",
                 TimeUs::ZERO,
                 TimeUs::from_secs_f64(5.0),
-                lumen_model::ClipContent::Text(lumen_model::RichTextClip::preset_editorial_mask_reveal("LUMEN STUDIO")),
+                lumen_model::ClipContent::Text(title),
             );
             let cid = state.project.active_timeline_mut().add_clip(tid, clip).unwrap();
             state.selected_clips = vec![cid];
-            state.playhead = TimeUs::from_millis(900);
+            state.playhead = TimeUs::from_millis(950);
         }
 
         Self {
@@ -70,13 +86,15 @@ impl LumenApp {
             if ctrl && i.key_pressed(Key::Z) {
                 if shift { self.state.redo(); } else { self.state.undo(); }
             }
+            if ctrl && i.key_pressed(Key::D) {
+                self.state.duplicate_selected();
+            }
             if i.key_pressed(Key::Space) {
                 let p = !self.state.audio_engine.is_playing();
                 self.state.audio_engine.set_shuttle_rate(1.0);
                 self.state.audio_engine.seek(self.state.playhead);
                 self.state.audio_engine.set_playing(p);
             }
-            // J/K/L Shuttle
             if i.key_pressed(Key::L) {
                 let cur = self.state.audio_engine.shuttle_rate();
                 let next = if !self.state.audio_engine.is_playing() || cur <= 0.0 { 1.0 } else { (cur * 2.0).min(8.0) };
@@ -219,7 +237,6 @@ impl LumenApp {
         if !job.running {
             return;
         }
-        // Run synchronous export cleanly on trigger (small projects finish in seconds).
         let settings = self.state.project.export_settings.clone();
         let res = run_project_export(&mut self.state, &settings);
         if let Some(ref mut j) = self.state.export_job {
@@ -299,24 +316,42 @@ impl eframe::App for LumenApp {
         self.tick_export_job();
         self.update_preview_frame(ctx);
 
-        // Slim <=36px Top Header Bar
+        // Sleek 38px Top Studio Header Bar
         egui::TopBottomPanel::top("top_bar")
-            .exact_height(36.0)
+            .exact_height(38.0)
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG_PANEL)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .inner_margin(Margin::symmetric(10, 4)),
+                    .inner_margin(Margin::symmetric(10, 5)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("◆ LUMEN").strong().size(13.5).color(theme::ACCENT));
-                    ui.separator();
-                    for ws in Workspace::ALL {
-                        if theme::pill_button(ui, ws.label(), self.state.workspace == ws).clicked() {
-                            self.state.workspace = ws;
-                        }
+                    ui.label(egui::RichText::new("◆ LUMEN").strong().size(13.0).color(theme::ACCENT_GLOW));
+                    ui.add_space(4.0);
+                    let mut ws = self.state.workspace;
+                    if widgets::segmented_tabs(
+                        ui,
+                        "ws_tabs",
+                        &mut ws,
+                        &[
+                            (Workspace::Edit, "Edit"),
+                            (Workspace::MotionMask, "Motion"),
+                            (Workspace::Color, "Color"),
+                            (Workspace::Audio, "Audio"),
+                            (Workspace::Export, "Export"),
+                        ],
+                    ) {
+                        self.state.workspace = ws;
                     }
+                    ui.separator();
+                    if widgets::icon_button(ui, "top_undo", Icon::Undo, 24.0, false, "Undo (Ctrl+Z)").clicked() {
+                        self.state.undo();
+                    }
+                    if widgets::icon_button(ui, "top_redo", Icon::Redo, 24.0, false, "Redo (Ctrl+Shift+Z)").clicked() {
+                        self.state.redo();
+                    }
+
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         theme::badge(
                             ui,
@@ -325,12 +360,8 @@ impl eframe::App for LumenApp {
                         );
                         let ram_used = self.state.decoder.cache.used_mib();
                         let ram_max = self.state.decoder.cache.max_mib();
-                        ui.label(
-                            egui::RichText::new(format!("RAM {ram_used:.0}/{ram_max:.0}M"))
-                                .size(10.5)
-                                .color(theme::TEXT_MUTED),
-                        );
-                        if ui.small_button("Ctrl+K").clicked() {
+                        theme::badge(ui, &format!("{ram_used:.0}/{ram_max:.0}M"), theme::TEXT_SECONDARY);
+                        if widgets::icon_button(ui, "top_cmd", Icon::Search, 24.0, self.state.command_palette_open, "Command Palette (Ctrl+K)").clicked() {
                             self.state.command_palette_open = true;
                         }
                         if ui.small_button("Save").clicked() {
@@ -366,11 +397,10 @@ impl eframe::App for LumenApp {
                         });
                 }
                 Workspace::Edit | Workspace::MotionMask | Workspace::Color => {
-                    // Bottom Multi-Track Timeline / Curve Graph Editor
                     egui::TopBottomPanel::bottom("timeline_panel")
                         .resizable(true)
-                        .default_height(250.0)
-                        .min_height(150.0)
+                        .default_height(265.0)
+                        .min_height(155.0)
                         .frame(egui::Frame::new().fill(theme::BG_APP))
                         .show(ctx, |ui| {
                             timeline::show_timeline_panel(ui, &mut self.state);
@@ -379,14 +409,14 @@ impl eframe::App for LumenApp {
                     if self.state.show_left_drawer && self.state.workspace != Workspace::Color {
                         egui::SidePanel::left("left_drawer")
                             .resizable(true)
-                            .default_width(250.0)
-                            .min_width(180.0)
+                            .default_width(244.0)
+                            .min_width(195.0)
                             .max_width(360.0)
                             .frame(
                                 egui::Frame::new()
                                     .fill(theme::BG_PANEL)
                                     .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                    .inner_margin(Margin::same(8)),
+                                    .inner_margin(Margin::ZERO),
                             )
                             .show(ctx, |ui| {
                                 panels::show_left_drawer(ui, &mut self.state);
@@ -396,9 +426,9 @@ impl eframe::App for LumenApp {
                     if self.state.show_right_drawer {
                         egui::SidePanel::right("right_inspector")
                             .resizable(true)
-                            .default_width(275.0)
-                            .min_width(210.0)
-                            .max_width(380.0)
+                            .default_width(276.0)
+                            .min_width(220.0)
+                            .max_width(390.0)
                             .frame(
                                 egui::Frame::new()
                                     .fill(theme::BG_PANEL)
@@ -423,19 +453,30 @@ impl eframe::App for LumenApp {
             }
         }
 
-        // Transient status toast badge
+        // Smoothly animated toast notification (slide up + fade out)
         if let Some((msg, at)) = self.state.status_toast.clone() {
-            if at.elapsed().as_secs_f32() < 3.5 {
+            let elapsed = at.elapsed().as_secs_f32();
+            if elapsed < 2.8 {
+                let fade_in = (elapsed / 0.16).clamp(0.0, 1.0);
+                let fade_out = ((2.8 - elapsed) / 0.35).clamp(0.0, 1.0);
+                let alpha = fade_in * fade_out;
+                let slide_y = -18.0 - (1.0 - fade_in) * 14.0;
+                ctx.request_repaint();
                 egui::Area::new(egui::Id::new("status_toast"))
-                    .anchor(egui::Align2::RIGHT_BOTTOM, egui::Vec2::new(-16.0, -16.0))
+                    .anchor(egui::Align2::RIGHT_BOTTOM, egui::Vec2::new(-16.0, slide_y))
                     .show(ctx, |ui| {
+                        let bg = Color32::from_rgba_unmultiplied(29, 34, 48, (alpha * 245.0) as u8);
+                        let br = Color32::from_rgba_unmultiplied(59, 130, 246, (alpha * 220.0) as u8);
+                        let fg = Color32::from_rgba_unmultiplied(255, 255, 255, (alpha * 255.0) as u8);
                         egui::Frame::new()
-                            .fill(theme::BG_ELEVATED)
-                            .stroke(Stroke::new(1.0_f32, theme::ACCENT))
+                            .fill(bg)
+                            .stroke(Stroke::new(1.0_f32, br))
                             .corner_radius(CornerRadius::same(8))
                             .inner_margin(Margin::symmetric(12, 6))
                             .show(ui, |ui| {
-                                ui.label(egui::RichText::new(msg).color(Color32::WHITE).size(12.0));
+                                let rect = ui.label(egui::RichText::new(msg).color(fg).size(11.5)).rect;
+                                let _ = StrokeKind::Inside;
+                                let _ = rect;
                             });
                     });
             }

@@ -238,10 +238,10 @@ pub struct Track {
 impl Track {
     pub fn new(name: impl Into<String>, kind: TrackKind) -> Self {
         let height_px = match kind {
-            TrackKind::Video => 62.0,
-            TrackKind::Audio => 54.0,
-            TrackKind::Text | TrackKind::Shape | TrackKind::Caption => 44.0,
-            _ => 38.0,
+            TrackKind::Video => 48.0,
+            TrackKind::Audio => 42.0,
+            TrackKind::Text | TrackKind::Shape | TrackKind::Caption => 40.0,
+            _ => 34.0,
         };
         let audio_bus = match kind {
             TrackKind::Audio => AudioBusId::Music,
@@ -490,6 +490,132 @@ impl Timeline {
             let cur = clip.source_in();
             clip.set_source_in(TimeUs((cur.0 + delta_source.0).max(0)));
         }
+    }
+
+    /// Move a clip to another track (stacking/unstacking across tracks) and update its start time.
+    pub fn move_clip_to_track(&mut self, clip_id: Uuid, target_track_id: Uuid, new_start: TimeUs) -> bool {
+        if !self.tracks.iter().any(|t| t.id == target_track_id) {
+            return false;
+        }
+        let mut extracted: Option<Clip> = None;
+        for tr in &mut self.tracks {
+            if let Some(pos) = tr.clips.iter().position(|c| c.id == clip_id) {
+                extracted = Some(tr.clips.remove(pos));
+                break;
+            }
+        }
+        let Some(mut clip) = extracted else {
+            return false;
+        };
+        clip.track_id = target_track_id;
+        clip.start = TimeUs(new_start.0.max(0));
+        if let Some(target) = self.tracks.iter_mut().find(|t| t.id == target_track_id) {
+            target.clips.push(clip);
+            target.sort_clips();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Reorder a track up (`delta < 0` toward base) or down (`delta > 0` toward higher layer).
+    pub fn move_track(&mut self, track_id: Uuid, delta: isize) -> bool {
+        let Some(idx) = self.tracks.iter().position(|t| t.id == track_id) else {
+            return false;
+        };
+        let target = idx as isize + delta;
+        if target < 0 || target >= self.tracks.len() as isize || target as usize == idx {
+            return false;
+        }
+        self.tracks.swap(idx, target as usize);
+        true
+    }
+
+    /// Check whether a time interval `[start, start + duration)` has no overlapping clips on `track_id`.
+    pub fn is_range_free(&self, track_id: Uuid, start: TimeUs, duration: TimeUs, exclude: Option<Uuid>) -> bool {
+        let Some(tr) = self.find_track(track_id) else {
+            return false;
+        };
+        let end = start + duration;
+        !tr.clips.iter().any(|c| {
+            if Some(c.id) == exclude {
+                return false;
+            }
+            c.start < end && c.end() > start
+        })
+    }
+
+    /// Find an existing compatible track with free space at `[start, start + duration)`,
+    /// or automatically create a new stacked track above existing compatible tracks.
+    pub fn find_free_track_or_create(&mut self, kind: TrackKind, start: TimeUs, duration: TimeUs) -> Uuid {
+        let is_audio = kind == TrackKind::Audio;
+        let compatible = |tk: TrackKind| {
+            if is_audio {
+                tk == TrackKind::Audio
+            } else {
+                tk == kind || (kind == TrackKind::Shape && tk == TrackKind::Text)
+            }
+        };
+
+        for tr in &self.tracks {
+            if compatible(tr.kind) && self.is_range_free(tr.id, start, duration, None) {
+                return tr.id;
+            }
+        }
+        // Fallback: check any non-audio visual track for shape/text if none strictly matched.
+        if !is_audio {
+            for tr in &self.tracks {
+                if tr.kind != TrackKind::Audio && tr.kind != TrackKind::Null && tr.kind != TrackKind::Camera
+                    && self.is_range_free(tr.id, start, duration, None)
+                {
+                    return tr.id;
+                }
+            }
+        }
+
+        // Create a new stacked track with a tidy name (`V3`, `T2`, `A3`, etc.).
+        let prefix = match kind {
+            TrackKind::Video => "V",
+            TrackKind::Audio => "A",
+            TrackKind::Text => "T",
+            TrackKind::Shape => "S",
+            TrackKind::Caption => "C",
+            TrackKind::Adjustment => "ADJ",
+            TrackKind::Camera => "CAM",
+            TrackKind::Null => "N",
+        };
+        let count = self.tracks.iter().filter(|t| t.kind == kind).count() + 1;
+        let label = match kind {
+            TrackKind::Video => format!("{prefix}{count} Layer"),
+            TrackKind::Audio => format!("{prefix}{count} Audio"),
+            TrackKind::Text => format!("{prefix}{count} Text"),
+            _ => format!("{prefix}{count}"),
+        };
+        let tr = Track::new(label, kind);
+        let new_id = tr.id;
+        if is_audio {
+            self.tracks.push(tr);
+        } else {
+            // Insert at the top of the visual stack (before the first Audio track).
+            let insert_at = self
+                .tracks
+                .iter()
+                .position(|t| t.kind == TrackKind::Audio)
+                .unwrap_or(self.tracks.len());
+            self.tracks.insert(insert_at, tr);
+        }
+        new_id
+    }
+
+    /// Duplicate a clip onto a free stacked track at the same start time (or right after it).
+    pub fn duplicate_clip(&mut self, clip_id: Uuid) -> Option<Uuid> {
+        let orig = self.find_clip(clip_id)?.clone();
+        let tr_kind = self.find_track(orig.track_id).map(|t| t.kind).unwrap_or(TrackKind::Video);
+        let target_track = self.find_free_track_or_create(tr_kind, orig.start, orig.duration);
+        let mut copy = orig;
+        copy.id = Uuid::new_v4();
+        copy.name = format!("{} Copy", copy.name);
+        self.add_clip(target_track, copy)
     }
 
     /// Unlink selected clip from its audio/video pair for clean J-cuts / L-cuts.

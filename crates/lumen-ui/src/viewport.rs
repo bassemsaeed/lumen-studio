@@ -1,29 +1,31 @@
 use crate::state::{AppState, CanvasTool};
 use crate::theme;
-use egui::{Color32, CornerRadius, Margin, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use crate::widgets::{self, Icon};
+use egui::{Align2, Color32, CornerRadius, FontId, Margin, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use lumen_model::{BezierVertex, HandleMode, MaskOverlayMode, MaskShape, TimeUs};
 
 pub fn show_viewport(ui: &mut egui::Ui, state: &mut AppState) {
-    // Slim Viewport Toolstrip
+    // Sleek slim Viewport Toolstrip with vector icons
     egui::Frame::new()
         .fill(theme::BG_PANEL)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .inner_margin(Margin::symmetric(8, 4))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                if theme::pill_button(ui, "Move", state.canvas_tool == CanvasTool::Transform).clicked() {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                if widgets::icon_button(ui, "vt_mv", Icon::Move, 24.0, state.canvas_tool == CanvasTool::Transform, "Move / Transform").clicked() {
                     state.canvas_tool = CanvasTool::Transform;
                 }
-                if theme::pill_button(ui, "Anchor", state.canvas_tool == CanvasTool::Anchor).clicked() {
+                if widgets::icon_button(ui, "vt_an", Icon::Anchor, 24.0, state.canvas_tool == CanvasTool::Anchor, "Anchor Point").clicked() {
                     state.canvas_tool = CanvasTool::Anchor;
                 }
-                if theme::pill_button(ui, "CornerPin", state.canvas_tool == CanvasTool::CornerPin).clicked() {
+                if widgets::icon_button(ui, "vt_cp", Icon::CornerPin, 24.0, state.canvas_tool == CanvasTool::CornerPin, "2.5D Corner Pin").clicked() {
                     state.canvas_tool = CanvasTool::CornerPin;
                 }
-                if theme::pill_button(ui, "Pen (P)", state.canvas_tool == CanvasTool::BezierPen).clicked() {
+                if widgets::icon_button(ui, "vt_pn", Icon::Pen, 24.0, state.canvas_tool == CanvasTool::BezierPen, "Bezier Pen Tool (P)").clicked() {
                     state.canvas_tool = CanvasTool::BezierPen;
                 }
-                if theme::pill_button(ui, "Track", state.canvas_tool == CanvasTool::MotionTracker).clicked() {
+                if widgets::icon_button(ui, "vt_tr", Icon::Track, 24.0, state.canvas_tool == CanvasTool::MotionTracker, "2D Motion Tracker").clicked() {
                     state.canvas_tool = CanvasTool::MotionTracker;
                 }
 
@@ -45,9 +47,12 @@ pub fn show_viewport(ui: &mut egui::Ui, state: &mut AppState) {
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::icon_button(ui, "vt_full", Icon::Fullscreen, 24.0, state.fullscreen_preview, "Fullscreen Preview (Tab)").clicked() {
+                        state.fullscreen_preview = !state.fullscreen_preview;
+                    }
                     let cur = state.project.preview_scale;
                     egui::ComboBox::from_id_salt("prev_scale")
-                        .width(56.0)
+                        .width(52.0)
                         .selected_text(cur.label())
                         .show_ui(ui, |ui| {
                             for sc in [
@@ -61,22 +66,37 @@ pub fn show_viewport(ui: &mut egui::Ui, state: &mut AppState) {
                                 }
                             }
                         });
-                    if ui.small_button(if state.fullscreen_preview { "Exit" } else { "Full" }).clicked() {
-                        state.fullscreen_preview = !state.fullscreen_preview;
+                    if (state.viewport_zoom - 1.0).abs() > 0.02 || state.viewport_pan.length() > 1.0 {
+                        if ui.small_button(format!("{:.0}%", state.viewport_zoom * 100.0)).on_hover_text("Reset zoom & pan").clicked() {
+                            state.viewport_zoom = 1.0;
+                            state.viewport_pan = Vec2::ZERO;
+                        }
                     }
                 });
             });
         });
 
-    // Main Canvas Area (reserves room for the 32px transport bar)
+    // Main Canvas Stage (reserves room for the 38px transport bar)
     let avail = ui.available_size();
-    let canvas_h = (avail.y - 38.0).max(120.0);
-    let (area_rect, _) = ui.allocate_exact_size(Vec2::new(avail.x, canvas_h), Sense::hover());
-    ui.painter().rect_filled(area_rect, CornerRadius::ZERO, theme::BG_APP);
+    let canvas_h = (avail.y - 40.0).max(120.0);
+    let (area_rect, stage_resp) = ui.allocate_exact_size(Vec2::new(avail.x, canvas_h), Sense::hover());
+    ui.painter().rect_filled(area_rect, CornerRadius::ZERO, Color32::from_rgb(9, 11, 15));
+
+    // Wheel zoom & middle-drag pan on viewport stage.
+    if ui.rect_contains_pointer(area_rect) {
+        let sd = ui.input(|i| i.smooth_scroll_delta.y);
+        if sd.abs() > 0.2 {
+            state.viewport_zoom = (state.viewport_zoom * (1.0 + sd * 0.002)).clamp(0.4, 3.0);
+        }
+        if ui.input(|i| i.pointer.middle_down()) {
+            state.viewport_pan += ui.input(|i| i.pointer.delta());
+        }
+    }
+    let _ = stage_resp;
 
     let tl = state.project.active_timeline();
     let aspect = (tl.width.max(1) as f32) / (tl.height.max(1) as f32);
-    let pad = 16.0;
+    let pad = 20.0;
     let max_w = (area_rect.width() - pad * 2.0).max(64.0);
     let max_h = (area_rect.height() - pad * 2.0).max(64.0);
     let (vw, vh) = if max_w / max_h > aspect {
@@ -90,38 +110,38 @@ pub fn show_viewport(ui: &mut egui::Ui, state: &mut AppState) {
         Vec2::new(vw * zoom, vh * zoom),
     );
 
-    // Subtle viewport card drop shadow & hairline border.
-    ui.painter().rect_filled(view_rect.expand(1.5), CornerRadius::same(4), Color32::from_rgb(8, 9, 12));
-    ui.painter().rect_stroke(view_rect, CornerRadius::same(2), Stroke::new(1.0_f32, theme::BORDER_STRONG), StrokeKind::Outside);
+    let canvas_p = ui.painter().with_clip_rect(area_rect);
+    // Clean matte frame drop shadow & subtle hairline frame.
+    canvas_p.rect_filled(view_rect.translate(Vec2::new(0.0, 6.0)).expand(2.0), CornerRadius::same(6), Color32::from_black_alpha(110));
+    canvas_p.rect_stroke(view_rect.expand(0.5), CornerRadius::same(3), Stroke::new(1.0_f32, theme::BORDER_STRONG), StrokeKind::Outside);
 
-    // Draw rendered preview texture.
     if let Some(ref tex) = state.preview_texture {
-        ui.painter().image(
+        canvas_p.image(
             tex.id(),
             view_rect,
             Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
             Color32::WHITE,
         );
     } else {
-        ui.painter().text(
+        canvas_p.text(
             view_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "Lumen Studio Viewport — Import media or add a Creative Title preset",
-            egui::FontId::proportional(13.0),
+            Align2::CENTER_CENTER,
+            "Drop media or pick a creative preset",
+            FontId::proportional(13.0),
             theme::TEXT_MUTED,
         );
     }
 
-    // Safe-area & rule-of-thirds guides.
+    // Safe-area & rule-of-thirds guides (toggleable).
     if state.show_safe_guides {
-        let gcol = Color32::from_rgba_unmultiplied(255, 255, 255, 48);
+        let gcol = Color32::from_rgba_unmultiplied(255, 255, 255, 42);
         let safe = view_rect.shrink2(view_rect.size() * 0.05);
-        ui.painter().rect_stroke(safe, CornerRadius::ZERO, Stroke::new(1.0_f32, gcol), StrokeKind::Inside);
+        canvas_p.rect_stroke(safe, CornerRadius::ZERO, Stroke::new(1.0_f32, gcol), StrokeKind::Inside);
         for f in [1.0 / 3.0, 2.0 / 3.0] {
             let x = view_rect.left() + view_rect.width() * f;
             let y = view_rect.top() + view_rect.height() * f;
-            ui.painter().line_segment([Pos2::new(x, view_rect.top()), Pos2::new(x, view_rect.bottom())], Stroke::new(1.0_f32, gcol));
-            ui.painter().line_segment([Pos2::new(view_rect.left(), y), Pos2::new(view_rect.right(), y)], Stroke::new(1.0_f32, gcol));
+            canvas_p.line_segment([Pos2::new(x, view_rect.top()), Pos2::new(x, view_rect.bottom())], Stroke::new(1.0_f32, gcol));
+            canvas_p.line_segment([Pos2::new(view_rect.left(), y), Pos2::new(view_rect.right(), y)], Stroke::new(1.0_f32, gcol));
         }
     }
 
@@ -129,8 +149,8 @@ pub fn show_viewport(ui: &mut egui::Ui, state: &mut AppState) {
     let resp = ui.interact(view_rect, ui.id().with("viewport_canvas"), Sense::click_and_drag());
     let to_norm = |p: Pos2| -> [f32; 2] {
         [
-            ((p.x - view_rect.left()) / view_rect.width()).clamp(0.0, 1.0),
-            ((p.y - view_rect.top()) / view_rect.height()).clamp(0.0, 1.0),
+            ((p.x - view_rect.left()) / view_rect.width().max(1.0)).clamp(0.0, 1.0),
+            ((p.y - view_rect.top()) / view_rect.height().max(1.0)).clamp(0.0, 1.0),
         ]
     };
     let from_norm = |n: [f32; 2]| -> Pos2 {
@@ -143,13 +163,11 @@ pub fn show_viewport(ui: &mut egui::Ui, state: &mut AppState) {
     // A/B Compare Wipe drag handle.
     if state.overlays.ab_compare_enabled {
         let wx = view_rect.left() + state.overlays.ab_wipe_pos * view_rect.width();
-        ui.painter().line_segment(
-            [Pos2::new(wx, view_rect.top()), Pos2::new(wx, view_rect.bottom())],
-            Stroke::new(2.0_f32, theme::GOLD),
-        );
+        canvas_p.line_segment([Pos2::new(wx, view_rect.top()), Pos2::new(wx, view_rect.bottom())], Stroke::new(2.0_f32, theme::GOLD));
+        canvas_p.circle_filled(Pos2::new(wx, view_rect.center().y), 8.0, theme::GOLD);
         if resp.dragged() {
             if let Some(p) = resp.interact_pointer_pos() {
-                if (p.x - wx).abs() < 18.0 {
+                if (p.x - wx).abs() < 24.0 {
                     state.overlays.ab_wipe_pos = to_norm(p)[0];
                     state.dirty_preview = true;
                 }
@@ -157,28 +175,32 @@ pub fn show_viewport(ui: &mut egui::Ui, state: &mut AppState) {
         }
     }
 
-    // Tool-specific gizmos on selected clip.
     if let Some(cid) = state.selected_clips.first().copied() {
-        let playhead = state.playhead;
+        let ref_w = state.project.active_timeline().width.max(1) as f32;
         let tool = state.canvas_tool;
         match tool {
             CanvasTool::Transform => {
                 if resp.dragged() {
                     let d = resp.drag_delta();
                     if let Some(clip) = state.project.active_timeline_mut().find_clip_mut(cid) {
-                        let fw = 1920.0 / view_rect.width().max(1.0);
-                        clip.transform.position_x.base += d.x * fw;
-                        clip.transform.position_y.base += d.y * fw;
+                        let scale = ref_w / view_rect.width().max(1.0);
+                        clip.transform.position_x.base += d.x * scale;
+                        clip.transform.position_y.base += d.y * scale;
                         state.dirty_preview = true;
                     }
                 }
-                if let Some(clip) = state.project.active_timeline().find_clip(cid) {
-                    let lt = playhead - clip.start;
-                    let ax = clip.transform.anchor_x.eval(lt);
-                    let ay = clip.transform.anchor_y.eval(lt);
-                    let ap = from_norm([ax, ay]);
-                    ui.painter().circle_stroke(ap, 6.0, Stroke::new(1.5_f32, theme::ACCENT));
-                    ui.painter().rect_stroke(view_rect.shrink(4.0), CornerRadius::ZERO, Stroke::new(1.0_f32, theme::ACCENT.linear_multiply(0.5)), StrokeKind::Inside);
+                // Only show clean subtle selection frame on hover or drag (no distracting permanent blue box!).
+                let gizmo_t = ui.ctx().animate_bool_with_time(ui.id().with("tf_gizmo"), resp.hovered() || resp.dragged(), 0.14);
+                if gizmo_t > 0.02 {
+                    canvas_p.rect_stroke(
+                        view_rect.shrink(3.0),
+                        CornerRadius::same(2),
+                        Stroke::new(1.2_f32, theme::ACCENT.linear_multiply(gizmo_t * 0.75)),
+                        StrokeKind::Inside,
+                    );
+                    for corner in [view_rect.left_top() + Vec2::new(3.0, 3.0), view_rect.right_top() + Vec2::new(-3.0, 3.0), view_rect.right_bottom() + Vec2::new(-3.0, -3.0), view_rect.left_bottom() + Vec2::new(3.0, -3.0)] {
+                        canvas_p.circle_filled(corner, 3.5, theme::ACCENT_GLOW.linear_multiply(gizmo_t));
+                    }
                 }
             }
             CanvasTool::Anchor => {
@@ -194,9 +216,9 @@ pub fn show_viewport(ui: &mut egui::Ui, state: &mut AppState) {
                 }
                 if let Some(clip) = state.project.active_timeline().find_clip(cid) {
                     let ap = from_norm([clip.transform.anchor_x.base, clip.transform.anchor_y.base]);
-                    ui.painter().circle_stroke(ap, 9.0, Stroke::new(2.0_f32, theme::GOLD));
-                    ui.painter().line_segment([ap + Vec2::new(-14.0, 0.0), ap + Vec2::new(14.0, 0.0)], Stroke::new(1.5_f32, theme::GOLD));
-                    ui.painter().line_segment([ap + Vec2::new(0.0, -14.0), ap + Vec2::new(0.0, 14.0)], Stroke::new(1.5_f32, theme::GOLD));
+                    canvas_p.circle_stroke(ap, 9.0, Stroke::new(2.0_f32, theme::GOLD));
+                    canvas_p.line_segment([ap + Vec2::new(-14.0, 0.0), ap + Vec2::new(14.0, 0.0)], Stroke::new(1.5_f32, theme::GOLD));
+                    canvas_p.line_segment([ap + Vec2::new(0.0, -14.0), ap + Vec2::new(0.0, 14.0)], Stroke::new(1.5_f32, theme::GOLD));
                 }
             }
             CanvasTool::CornerPin => {
@@ -205,8 +227,8 @@ pub fn show_viewport(ui: &mut egui::Ui, state: &mut AppState) {
                     for i in 0..4 {
                         let p0 = from_norm(corners[i]);
                         let p1 = from_norm(corners[(i + 1) % 4]);
-                        ui.painter().line_segment([p0, p1], Stroke::new(1.5_f32, theme::PURPLE));
-                        ui.painter().circle_filled(p0, 6.0, theme::PURPLE);
+                        canvas_p.line_segment([p0, p1], Stroke::new(1.5_f32, theme::PURPLE));
+                        canvas_p.circle_filled(p0, 6.0, theme::PURPLE);
                     }
                 }
             }
@@ -240,8 +262,6 @@ pub fn show_viewport(ui: &mut egui::Ui, state: &mut AppState) {
                                 });
                             }
                             let verts = &mut keyframes[0].vertices;
-
-                            // Click adds a new Bezier vertex (or closes path when clicking first vertex).
                             if resp.clicked() {
                                 if let Some(p) = resp.interact_pointer_pos() {
                                     let n = to_norm(p);
@@ -249,7 +269,6 @@ pub fn show_viewport(ui: &mut egui::Ui, state: &mut AppState) {
                                     state.dirty_preview = true;
                                 }
                             }
-                            // Drag adjusts the last vertex's smooth symmetrical handles (Alt breaks handles).
                             if resp.dragged() {
                                 if let Some(p) = resp.interact_pointer_pos() {
                                     if let Some(last) = verts.last_mut() {
@@ -267,8 +286,6 @@ pub fn show_viewport(ui: &mut egui::Ui, state: &mut AppState) {
                                     }
                                 }
                             }
-
-                            // Paint Bezier curve preview & vertex handles.
                             let stroke_col = match overlay_mode {
                                 MaskOverlayMode::MarchingAnts => Color32::WHITE,
                                 MaskOverlayMode::Tint => theme::TEAL,
@@ -279,18 +296,19 @@ pub fn show_viewport(ui: &mut egui::Ui, state: &mut AppState) {
                                 for i in 0..count {
                                     let a = verts[i];
                                     let b = verts[(i + 1) % verts.len()];
-                                    let pts = (0..=16)
+                                    let pts: Vec<Pos2> = (0..=16)
                                         .map(|s| {
                                             let t = s as f32 / 16.0;
                                             let u = 1.0 - t;
                                             let c1 = [a.pos[0] + a.handle_out[0], a.pos[1] + a.handle_out[1]];
                                             let c2 = [b.pos[0] + b.handle_in[0], b.pos[1] + b.handle_in[1]];
-                                            let x = u*u*u*a.pos[0] + 3.0*u*u*t*c1[0] + 3.0*u*t*t*c2[0] + t*t*t*b.pos[0];
-                                            let y = u*u*u*a.pos[1] + 3.0*u*u*t*c1[1] + 3.0*u*t*t*c2[1] + t*t*t*b.pos[1];
-                                            from_norm([x, y])
+                                            from_norm([
+                                                u*u*u*a.pos[0] + 3.0*u*u*t*c1[0] + 3.0*u*t*t*c2[0] + t*t*t*b.pos[0],
+                                                u*u*u*a.pos[1] + 3.0*u*u*t*c1[1] + 3.0*u*t*t*c2[1] + t*t*t*b.pos[1],
+                                            ])
                                         })
-                                        .collect::<Vec<_>>();
-                                    ui.painter().add(egui::Shape::line(pts, Stroke::new(2.0_f32, stroke_col)));
+                                        .collect();
+                                    canvas_p.add(egui::Shape::line(pts, Stroke::new(2.0_f32, stroke_col)));
                                 }
                             }
                             for v in verts.iter() {
@@ -298,15 +316,15 @@ pub fn show_viewport(ui: &mut egui::Ui, state: &mut AppState) {
                                 let hi = from_norm([v.pos[0] + v.handle_in[0], v.pos[1] + v.handle_in[1]]);
                                 let ho = from_norm([v.pos[0] + v.handle_out[0], v.pos[1] + v.handle_out[1]]);
                                 if v.handle_in != [0.0, 0.0] {
-                                    ui.painter().line_segment([vp, hi], Stroke::new(1.0_f32, theme::ACCENT));
-                                    ui.painter().circle_filled(hi, 3.0, theme::ACCENT);
+                                    canvas_p.line_segment([vp, hi], Stroke::new(1.0_f32, theme::ACCENT));
+                                    canvas_p.circle_filled(hi, 3.0, theme::ACCENT);
                                 }
                                 if v.handle_out != [0.0, 0.0] {
-                                    ui.painter().line_segment([vp, ho], Stroke::new(1.0_f32, theme::ACCENT));
-                                    ui.painter().circle_filled(ho, 3.0, theme::ACCENT);
+                                    canvas_p.line_segment([vp, ho], Stroke::new(1.0_f32, theme::ACCENT));
+                                    canvas_p.circle_filled(ho, 3.0, theme::ACCENT);
                                 }
-                                ui.painter().circle_filled(vp, 4.5, Color32::WHITE);
-                                ui.painter().circle_stroke(vp, 4.5, Stroke::new(1.5_f32, stroke_col));
+                                canvas_p.circle_filled(vp, 4.5, Color32::WHITE);
+                                canvas_p.circle_stroke(vp, 4.5, Stroke::new(1.5_f32, stroke_col));
                             }
                         }
                     }
@@ -332,65 +350,78 @@ pub fn show_viewport(ui: &mut egui::Ui, state: &mut AppState) {
                     for td in &clip.motion_tracks {
                         let p = from_norm(td.target_point);
                         let box_r = Rect::from_center_size(p, Vec2::splat(36.0));
-                        ui.painter().rect_stroke(box_r, CornerRadius::same(2), Stroke::new(1.5_f32, theme::GREEN), StrokeKind::Outside);
-                        ui.painter().circle_filled(p, 3.0, theme::GREEN);
+                        canvas_p.rect_stroke(box_r, CornerRadius::same(2), Stroke::new(1.5_f32, theme::GREEN), StrokeKind::Outside);
+                        canvas_p.circle_filled(p, 3.0, theme::GREEN);
                     }
                 }
             }
         }
     }
 
-    // Slim 32px Transport Bar
+    // Modern Transport Bar (36px) with crisp vector icons
     egui::Frame::new()
         .fill(theme::BG_PANEL)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .inner_margin(Margin::symmetric(10, 4))
+        .inner_margin(Margin::symmetric(10, 5))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 let fps = state.project.active_timeline().fps;
-                ui.label(
-                    egui::RichText::new(state.playhead.format_timecode(fps))
-                        .monospace()
-                        .size(13.0)
-                        .color(theme::ACCENT)
-                        .strong(),
-                );
-                ui.separator();
+                egui::Frame::new()
+                    .fill(theme::BG_APP)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                    .corner_radius(CornerRadius::same(5))
+                    .inner_margin(Margin::symmetric(8, 3))
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(state.playhead.format_timecode(fps))
+                                .monospace()
+                                .size(12.5)
+                                .color(theme::ACCENT_GLOW)
+                                .strong(),
+                        );
+                    });
 
+                ui.add_space(6.0);
                 let f_dur = fps.frame_duration();
-                if ui.button("|<").clicked() {
+                if widgets::icon_button(ui, "tr_first", Icon::First, 26.0, false, "Jump to Start").clicked() {
                     state.playhead = TimeUs::ZERO;
                     state.audio_engine.seek(TimeUs::ZERO);
                     state.dirty_preview = true;
                 }
-                if ui.button("<").clicked() {
+                if widgets::icon_button(ui, "tr_prev", Icon::Prev, 26.0, false, "Step Back 1 Frame (Left)").clicked() {
                     state.playhead = state.playhead.saturating_sub(f_dur);
                     state.audio_engine.seek(state.playhead);
                     state.dirty_preview = true;
                 }
                 let playing = state.audio_engine.is_playing();
-                if theme::pill_button(ui, if playing { "Pause" } else { "Play" }, playing).clicked() {
+                let play_bg = if playing { theme::ACCENT } else { theme::BG_ELEVATED };
+                let (pr, presp) = ui.allocate_exact_size(Vec2::new(34.0, 26.0), Sense::click());
+                ui.painter().rect_filled(pr, CornerRadius::same(6), play_bg);
+                ui.painter().rect_stroke(pr, CornerRadius::same(6), Stroke::new(1.0_f32, if playing { theme::ACCENT_GLOW } else { theme::BORDER_STRONG }), StrokeKind::Inside);
+                widgets::draw_icon(ui.painter(), pr.center(), 14.0, if playing { Icon::Pause } else { Icon::Play }, Color32::WHITE);
+                if presp.on_hover_text("Play / Pause (Space)").clicked() {
                     state.audio_engine.set_shuttle_rate(1.0);
                     state.audio_engine.seek(state.playhead);
                     state.audio_engine.set_playing(!playing);
                 }
-                if ui.button(">").clicked() {
+                if widgets::icon_button(ui, "tr_next", Icon::Next, 26.0, false, "Step Forward 1 Frame (Right)").clicked() {
                     state.playhead = state.playhead + f_dur;
                     state.audio_engine.seek(state.playhead);
                     state.dirty_preview = true;
                 }
-                if ui.button("In").on_hover_text("Mark In (I)").clicked() {
+                ui.separator();
+                if ui.small_button("I").on_hover_text("Mark In (I)").clicked() {
                     state.project.active_timeline_mut().mark_in = Some(state.playhead);
                 }
-                if ui.button("Out").on_hover_text("Mark Out (O)").clicked() {
+                if ui.small_button("O").on_hover_text("Mark Out (O)").clicked() {
                     state.project.active_timeline_mut().mark_out = Some(state.playhead);
                 }
-                if theme::pill_button(ui, "Loop", state.loop_playback).clicked() {
+                if widgets::icon_button(ui, "tr_loop", Icon::Repeat, 24.0, state.loop_playback, "Toggle Loop Playback").clicked() {
                     state.loop_playback = !state.loop_playback;
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Grab PNG").on_hover_text("Export current frame as PNG thumbnail").clicked() {
+                    if widgets::icon_button(ui, "tr_grab", Icon::Camera, 26.0, false, "Grab Frame as PNG/WebP Thumbnail").clicked() {
                         if let Some((w, h, ref rgba)) = state.last_frame_rgba {
                             if let Some(p) = rfd::FileDialog::new()
                                 .add_filter("PNG", &["png"])
@@ -413,7 +444,7 @@ pub fn show_viewport(ui: &mut egui::Ui, state: &mut AppState) {
                     }
                     let dur = state.project.active_timeline().duration();
                     ui.label(
-                        egui::RichText::new(format!("/ {}", dur.format_timecode(fps)))
+                        egui::RichText::new(dur.format_timecode(fps))
                             .monospace()
                             .size(11.0)
                             .color(theme::TEXT_MUTED),
