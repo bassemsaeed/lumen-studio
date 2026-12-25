@@ -1,0 +1,17 @@
+[package]
+name = "lumen-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lumen-model.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+rtrb.workspace = true
+cpal.workspace = true
+rustfft.workspace = true
+serde.workspace = true
+uuid.workspace = true

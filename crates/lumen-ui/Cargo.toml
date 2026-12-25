@@ -1,0 +1,25 @@
+[package]
+name = "lumen-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lumen-model.workspace = true
+lumen-audio.workspace = true
+lumen-media.workspace = true
+lumen-render.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+uuid.workspace = true
+glam.workspace = true
+serde_json.workspace = true
+image.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+wgpu.workspace = true
+rfd.workspace = true
+dirs.workspace = true
+pollster.workspace = true
